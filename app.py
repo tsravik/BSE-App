@@ -245,4 +245,11 @@ def extract_ticker_df(raw_df: pd.DataFrame, ticker: str) -> pd.DataFrame:
         if df.empty:
             return pd.DataFrame()
 
-        return _normalize_ist_index(
+        return _normalize_ist_index(df)
+    except Exception:
+        return pd.DataFrame()
+
+
+def compute_levels(session_df: pd.DataFrame, ltp: float, vwap: float, rr_ratio: float) -> tuple[float, float, float]:
+    entry = round(ltp, 2)
+    recent_low = float(session_df["
