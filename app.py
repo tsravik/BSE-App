@@ -159,7 +159,22 @@ def fetch_all_candles(tickers: tuple[str, ...]) -> pd.DataFrame:
 
 
 def extract_ticker_df(raw_df: pd.DataFrame, ticker: str) -> pd.DataFrame:
-    if raw_df.empty:
+    if raw_df is None or raw_df.empty:
         return pd.DataFrame()
     try:
-        if isinstance(raw_df.
+        if isinstance(raw_df.columns, pd.MultiIndex):
+            if ticker in raw_df.columns.get_level_values(0):
+                df = raw_df[ticker].copy()
+            elif ticker in raw_df.columns.get_level_values(-1):
+                df = raw_df.xs(ticker, axis=1, level=-1).copy()
+            else:
+                return pd.DataFrame()
+        else:
+            df = raw_df.copy()
+
+        df = df.dropna(how="all")
+        if df.empty:
+            return pd.DataFrame()
+        return df
+    except Exception:
+        return pd.DataFrame()
