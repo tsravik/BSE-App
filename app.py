@@ -212,6 +212,18 @@ def analyze_stock_technicals(df: pd.DataFrame) -> dict:
     }
 
 
+def display_stock_card(rank: int, stock: dict):
+    badge = "🟢" if "BUY" in stock["signal"] else "🔴"
+    with st.container(border=True):
+        st.markdown(f"### #{rank} {stock['ticker']} — {badge} {stock['signal']}")
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Price", f"₹{stock['price']}")
+        c2.metric("VWAP", f"₹{stock['vwap']}")
+        c3.metric("RSI (14)", f"{stock['rsi']}")
+        st.caption(f"**MACD:** {stock['macd']} | **Volume:** {stock['vol_ratio']}x | **Score:** {stock['priority_score']}")
+        st.write(f"📰 *{stock['top_headline']}*")
+
+
 st.title("📈 BSE Intraday Top 3")
 st.caption("Cloud Technical Chart & Sanitized News Scanner (Works with PC Off)")
 
@@ -263,18 +275,3 @@ with st.spinner("Analyzing BSE Sensex, technical indicators & market news..."):
             "price": tech["price"],
             "vwap": tech["vwap"],
             "rsi": tech["rsi"],
-            "macd": tech["macd_status"],
-            "vol_ratio": tech["vol_ratio"],
-            "news_score": news["news_score"],
-            "top_headline": news["top_headline"],
-            "priority_score": final_priority
-        })
-    progress_bar.empty()
-
-    top_3 = sorted(candidates, key=lambda x: x["priority_score"], reverse=True)[:3]
-
-    st.subheader("🎯 Top 3 Priority Watchlist")
-    if not top_3:
-        st.warning("No high-conviction technical + news setups found right now. Tap Scan Now in 10 minutes.")
-    else:
-        for rank, stock in enumerate(top_3, start=1):
