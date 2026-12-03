@@ -441,3 +441,90 @@ def main() -> None:
         res = analyze_intraday_ticker(
             ticker,
             t_df,
+            today_str,
+            min_vol_ratio,
+            min_sentiment,
+            rr_ratio,
+            locked_signals.get(ticker),
+        )
+        if lock_buys and res["Signal"] == "BUY" and ticker not in new_locks:
+            new_locks[ticker] = {
+                "locked_at": now_ist.strftime("%H:%M:%S"),
+                "entry": res["Entry"],
+                "stop_loss": res["Stop Loss"],
+                "target": res["Target (Exit)"],
+                "headline": res["Headline"],
+            }
+            res["P&L vs Target"] = format_pnl_vs_target(res["LTP"], res["Target (Exit)"])
+        rows.append(res)
+
+    if lock_buys and new_locks != locked_signals:
+        save_daily_signals(today_str, new_locks)
+        locked_signals = new_locks
+
+    results_df = pd.DataFrame(rows)
+    ltp_by_sym = dict(zip(results_df["Symbol"], results_df["LTP"]))
+    link_cfg = headline_column_config()
+
+    st.subheader("Active BUY Signals (Entry / Stop Loss / Target)")
+    buys_df = results_df[results_df["Signal"] == "BUY"]
+    if buys_df.empty:
+        st.info("No stocks currently meet all BUY criteria. Entry, SL, and Target levels are still visible in the Full Watchlist below.")
+    else:
+        st.dataframe(
+            buys_df[[
+                "Symbol", "LTP", "Entry", "Stop Loss", "Target (Exit)",
+                "P&L vs Target", "Change %", "News Score", "Headline"
+            ]],
+            column_config=link_cfg,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    st.subheader(f"Locked BUY Picks ({today_str})")
+    if not locked_signals:
+        st.caption("No BUY signals locked yet today.")
+    else:
+        locked_rows = []
+        for k, v in locked_signals.items():
+            sym = k.replace(".BO", "")
+            target_px = v.get("target")
+            curr_ltp = ltp_by_sym.get(sym, np.nan)
+            pnl_val = format_pnl_vs_target(curr_ltp, float(target_px)) if target_px is not None else "—"
+            saved_headline = v.get("headline", "")
+            if saved_headline and not str(saved_headline).startswith("http"):
+                saved_headline = make_headline_link(
+                    f"https://www.bing.com/news/search?q={urllib.parse.quote_plus(str(saved_headline))}",
+                    str(saved_headline),
+                )
+            locked_rows.append({
+                "Symbol": sym,
+                "Locked At (IST)": v.get("locked_at", ""),
+                "Entry": v.get("entry", ""),
+                "Current LTP": curr_ltp,
+                "Stop Loss": v.get("stop_loss", ""),
+                "Target (Exit)": target_px,
+                "P&L vs Target": pnl_val,
+                "Headline": saved_headline,
+            })
+        st.dataframe(
+            pd.DataFrame(locked_rows),
+            column_config=link_cfg,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    st.subheader("Full BSE Watchlist")
+    st.dataframe(
+        results_df[[
+            "Symbol", "LTP", "Entry", "Stop Loss", "Target (Exit)",
+            "P&L vs Target", "Change %", "EMA9/21", "News Score", "Signal", "Headline"
+        ]],
+        column_config=link_cfg,
+        use_container_width=True,
+        hide_index=True,
+    )
+
+
+if __name__ == "__main__":
+    main()
