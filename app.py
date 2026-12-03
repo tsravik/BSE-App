@@ -2,7 +2,7 @@ import time, re, html, urllib.parse, datetime, pytz, requests
 import pandas as pd, numpy as np, yfinance as yf, streamlit as st
 import xml.etree.ElementTree as ET
 
-st.set_page_config(page_title="BSE Intraday Top 3", page_icon="📈", layout="centered")
+st.set_page_config(page_title="BSE Intraday Buy Top 10", page_icon="📈", layout="centered")
 
 BSE_WATCHLIST = [
     "RELIANCE.BO", "TCS.BO", "HDFCBANK.BO", "ICICIBANK.BO", "BHARTIARTL.BO",
@@ -70,7 +70,7 @@ def get_market_mood() -> dict:
         mood = "MIXED / SIDEWAYS"
     return {"mood": mood, "price": round(price, 2), "pct": round(pct, 2), "headline": news["headline"]}
 
-def analyze_stock(ticker: str, market_mood: str):
+def analyze_stock_buy_only(ticker: str, market_mood: str):
     df = get_candles(ticker)
     if len(df) < 35:
         return None
@@ -90,32 +90,29 @@ def analyze_stock(ticker: str, market_mood: str):
     px, vw = float(close.iloc[-1]), float(vwap[-1])
     m_bull = float(macd.iloc[-1]) > float(sig.iloc[-1])
 
+    # Calculate Bullish (Buy) Score Only
     bull = (2.0 if px > vw else 0) + (2.0 if float(ema9.iloc[-1]) > float(ema21.iloc[-1]) else 0) + (1.5 if m_bull else 0) + (1.5 if 52 <= rsi <= 72 else 0) + (min(vol_ratio, 2.5) if vol_ratio >= 1.2 else 0)
-    bear = (2.0 if px < vw else 0) + (2.0 if float(ema9.iloc[-1]) < float(ema21.iloc[-1]) else 0) + (1.5 if not m_bull else 0) + (1.5 if 28 <= rsi <= 48 else 0) + (min(vol_ratio, 2.5) if vol_ratio >= 1.2 else 0)
 
-    if bull >= 5.5 and bull > bear:
-        signal, score = "BUY SETUP", bull
-    elif bear >= 5.5 and bear > bull:
-        signal, score = "SELL SETUP", bear
-    else:
+    if bull < 5.0:
         return None
 
     name = ticker.replace(".BO", "")
     news = fetch_news(f"{name} share price BSE India")
-    if ("BUY" in signal and news["score"] <= -2) or ("SELL" in signal and news["score"] >= 2):
+    if news["score"] <= -2:
         return None
-    bonus = 1.0 if (("BUY" in signal and market_mood == "BULLISH") or ("SELL" in signal and market_mood == "BEARISH")) else 0.0
-    priority = round(score + bonus + abs(news["score"]) * 0.4, 2)
-    return {"ticker": name, "signal": signal, "price": round(px, 2), "vwap": round(vw, 2), "rsi": round(rsi, 1), "macd": "Bullish" if m_bull else "Bearish", "vol": round(vol_ratio, 2), "headline": news["headline"], "score": priority}
 
-st.title("📈 BSE Intraday Top 3")
-st.caption("Cloud Technical Chart & Sanitized News Scanner (Works with PC Off)")
+    bonus = 1.0 if market_mood == "BULLISH" else 0.0
+    priority = round(bull + bonus + max(news["score"], 0) * 0.4, 2)
+    return {"ticker": name, "price": round(px, 2), "vwap": round(vw, 2), "rsi": round(rsi, 1), "macd": "Bullish" if m_bull else "Bearish", "vol": round(vol_ratio, 2), "headline": news["headline"], "score": priority}
+
+st.title("📈 BSE Intraday Buy Top 10")
+st.caption("Bullish Technical Chart & Sanitized News Scanner (Buy Watchlist Only)")
 c1, c2 = st.columns(2)
 c1.button("🔄 Scan Now", use_container_width=True, type="primary")
 auto_refresh = c2.toggle("Auto-Refresh (10m)", value=False)
 st.write(f"**Last Checked:** {datetime.datetime.now(pytz.timezone('Asia/Kolkata')).strftime('%I:%M:%S %p IST')}")
 
-with st.spinner("Scanning BSE Sensex, technical charts & news..."):
+with st.spinner("Scanning BSE Sensex for Top 10 Buy setups..."):
     market = get_market_mood()
     m1, m2 = st.columns(2)
     m1.metric("BSE Sensex", f"{market['price']:,.0f}", f"{market['pct']}%")
@@ -125,18 +122,17 @@ with st.spinner("Scanning BSE Sensex, technical charts & news..."):
     results = []
     for idx, t in enumerate(BSE_WATCHLIST):
         bar.progress((idx + 1) / len(BSE_WATCHLIST))
-        item = analyze_stock(t, market["mood"])
+        item = analyze_stock_buy_only(t, market["mood"])
         if item:
             results.append(item)
     bar.empty()
-    top_3 = sorted(results, key=lambda x: x["score"], reverse=True)[:3]
-    st.subheader("🎯 Top 3 Priority Watchlist")
-    if not top_3:
-        st.warning("No high-conviction setups found right now. Tap Scan Now in 10 minutes.")
-    for rank, s in enumerate(top_3, 1):
-        badge = "🟢" if "BUY" in s["signal"] else "🔴"
+    top_10 = sorted(results, key=lambda x: x["score"], reverse=True)[:10]
+    st.subheader(f"🎯 Top {len(top_10)} Buy Watchlist Setups")
+    if not top_10:
+        st.warning("No strong bullish setups found right now. Tap Scan Now in 10 minutes.")
+    for rank, s in enumerate(top_10, 1):
         with st.container(border=True):
-            st.markdown(f"### #{rank} {s['ticker']} — {badge} {s['signal']}")
+            st.markdown(f"### #{rank} {s['ticker']} — 🟢 BUY SETUP")
             k1, k2, k3 = st.columns(3)
             k1.metric("Price", f"₹{s['price']}")
             k2.metric("VWAP", f"₹{s['vwap']}")
