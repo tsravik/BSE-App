@@ -1,7 +1,6 @@
 import datetime
 import html
 import json
-import os
 from pathlib import Path
 import re
 import urllib.parse
@@ -216,12 +215,28 @@ def extract_ticker_df(raw_df: pd.DataFrame, ticker: str) -> pd.DataFrame:
         return pd.DataFrame()
 
 
+def compute_levels(session_df: pd.DataFrame, ltp: float, vwap: float, rr_ratio: float) -> tuple[float, float, float]:
+    entry = round(ltp, 2)
+    recent_low = float(session_df["Low"].tail(5).min())
+    raw_support = min(recent_low, vwap) if vwap > 0 else recent_low
+    # Keep stop loss safely below entry even if VWAP/swing low is slightly above LTP
+    if raw_support >= entry:
+        raw_support = entry * 0.995
+    stop_loss = round(raw_support * 0.9975, 2)
+    min_risk = max(entry * 0.0035, 0.05)
+    risk = max(entry - stop_loss, min_risk)
+    stop_loss = round(entry - risk, 2)
+    target = round(entry + (risk * rr_ratio), 2)
+    return entry, stop_loss, target
+
+
 def analyze_intraday_ticker(
     ticker: str,
     df: pd.DataFrame,
     today_str: str,
     min_vol_ratio: float,
     min_sentiment: int,
+    rr_ratio: float,
 ) -> dict:
     sym = ticker.replace(".BO", "")
     company = NEWS_NAME_MAP.get(sym, sym)
@@ -233,6 +248,9 @@ def analyze_intraday_ticker(
             "Symbol": sym,
             "LTP": np.nan,
             "Change %": np.nan,
+            "Entry": np.nan,
+            "Stop Loss": np.nan,
+            "Target (Exit)": np.nan,
             "VWAP": np.nan,
             "EMA9/21": "N/A",
             "Vol Ratio": np.nan,
@@ -248,6 +266,9 @@ def analyze_intraday_ticker(
             "Symbol": sym,
             "LTP": np.nan,
             "Change %": np.nan,
+            "Entry": np.nan,
+            "Stop Loss": np.nan,
+            "Target (Exit)": np.nan,
             "VWAP": np.nan,
             "EMA9/21": "N/A",
             "Vol Ratio": np.nan,
@@ -288,6 +309,8 @@ def analyze_intraday_ticker(
     session_open = float(session_df["Open"].iloc[0])
     pct_change = round(((ltp - session_open) / session_open) * 100.0, 2) if session_open > 0 else 0.0
 
+    entry, stop_loss, target = compute_levels(session_df, ltp, vwap, rr_ratio)
+
     news = fetch_news(f"{company} stock BSE share", ticker=ticker)
     news_score = int(news["score"])
 
@@ -308,6 +331,9 @@ def analyze_intraday_ticker(
         "Symbol": sym,
         "LTP": round(ltp, 2),
         "Change %": pct_change,
+        "Entry": entry,
+        "Stop Loss": stop_loss,
+        "Target (Exit)": target,
         "VWAP": round(vwap, 2),
         "EMA9/21": "Bullish" if ema_bullish else "Bearish",
         "Vol Ratio": vol_ratio,
@@ -323,12 +349,16 @@ def main() -> None:
     locked_signals = load_daily_signals(today_str)
 
     st.title("📈 BSE Intraday Buy Tracker")
-    st.caption(f"IST Time: {now_ist.strftime('%Y-%m-%d %H:%M:%S')} | Session: {'OPEN' if is_bse_open(now_ist) else 'CLOSED / OFF-HOURS'}")
+    st.caption(
+        f"IST Time: {now_ist.strftime('%Y-%m-%d %H:%M:%S')} | "
+        f"Session: {'OPEN' if is_bse_open(now_ist) else 'CLOSED / OFF-HOURS'}"
+    )
 
     with st.sidebar:
-        st.header("Signal Filters")
+        st.header("Signal & Risk Settings")
         min_vol_ratio = st.slider("Min Volume Ratio vs 20-bar Avg", 0.5, 3.0, 1.1, 0.1)
         min_sentiment = st.slider("Min News Score", -3, 5, 0, 1)
+        rr_ratio = st.slider("Target Risk-Reward Ratio (1 : R)", 1.0, 3.5, 2.0, 0.25)
         lock_buys = st.checkbox("Lock BUY signals for today", value=True)
         col_a, col_b = st.columns(2)
         if col_a.button("Refresh Data", use_container_width=True):
@@ -356,11 +386,13 @@ def main() -> None:
 
     for ticker in BSE_WATCHLIST:
         t_df = extract_ticker_df(raw_df, ticker)
-        res = analyze_intraday_ticker(ticker, t_df, today_str, min_vol_ratio, min_sentiment)
+        res = analyze_intraday_ticker(ticker, t_df, today_str, min_vol_ratio, min_sentiment, rr_ratio)
         if lock_buys and res["Signal"] == "BUY" and ticker not in new_locks:
             new_locks[ticker] = {
                 "locked_at": now_ist.strftime("%H:%M:%S"),
-                "ltp": res["LTP"],
+                "entry": res["Entry"],
+                "stop_loss": res["Stop Loss"],
+                "target": res["Target (Exit)"],
                 "vwap": res["VWAP"],
                 "headline": res["Headline"],
             }
@@ -372,13 +404,16 @@ def main() -> None:
 
     results_df = pd.DataFrame(rows)
 
-    st.subheader("Active BUY Signals")
+    st.subheader("Active BUY Signals (Entry / Stop Loss / Target)")
     buys_df = results_df[results_df["Signal"] == "BUY"]
     if buys_df.empty:
-        st.info("No stocks currently meet all BUY criteria (Price > VWAP, EMA9 > EMA21, Volume & News thresholds).")
+        st.info("No stocks currently meet all BUY criteria. Entry, SL, and Target levels are still visible in the Full Watchlist below.")
     else:
         st.dataframe(
-            buys_df[["Symbol", "LTP", "Change %", "VWAP", "EMA9/21", "Vol Ratio", "News Score", "Headline"]],
+            buys_df[[
+                "Symbol", "LTP", "Entry", "Stop Loss", "Target (Exit)",
+                "Change %", "VWAP", "Vol Ratio", "News Score", "Headline"
+            ]],
             use_container_width=True,
             hide_index=True,
         )
@@ -391,7 +426,9 @@ def main() -> None:
             {
                 "Symbol": k.replace(".BO", ""),
                 "Locked At (IST)": v.get("locked_at", ""),
-                "Entry / Lock LTP": v.get("ltp", ""),
+                "Entry": v.get("entry", ""),
+                "Stop Loss": v.get("stop_loss", ""),
+                "Target (Exit)": v.get("target", ""),
                 "VWAP": v.get("vwap", ""),
                 "Headline": v.get("headline", ""),
             }
