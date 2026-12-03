@@ -281,10 +281,9 @@ def render_scanner():
 
         if not top_10:
             st.warning("No strong bullish setups found right now. Tap Scan Now in 10 minutes.")
-
-        for rank, s in enumerate(top_10, 1):
+                    for rank, s in enumerate(top_10, 1):
             with st.container(border=True):
-                                st.markdown(f"### #{rank} {s['ticker']} — 🟢 BUY SETUP (Score: {s['score']})")
+                st.markdown(f"### #{rank} {s['ticker']} — 🟢 BUY SETUP (Score: {s['score']})")
                 p1, p2, p3 = st.columns(3)
                 p1.metric("Entry Price", f"₹{s['entry']}")
                 p2.metric("Target Exit", f"₹{s['exit']}")
