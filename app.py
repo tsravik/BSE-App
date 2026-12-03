@@ -1,4 +1,4 @@
-import re
+pimport re
 import html
 import urllib.parse
 import datetime
@@ -53,6 +53,7 @@ def sanitize_text(text: str) -> str:
 @st.cache_data(ttl=120, show_spinner=False)
 def fetch_news(query: str) -> dict:
     url = f"https://google.com{urllib.parse.quote_plus(query)}&hl=en-IN&gl=IN&ceid=IN:en"
+    headers = {"User-Agent": "Mozilla/5.0"}
     headers = {"User-Agent": "Mozilla/5.0"}
     try:
         resp = requests.get(url, headers=headers, timeout=8)
