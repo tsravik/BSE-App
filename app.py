@@ -219,7 +219,6 @@ def compute_levels(session_df: pd.DataFrame, ltp: float, vwap: float, rr_ratio: 
     entry = round(ltp, 2)
     recent_low = float(session_df["Low"].tail(5).min())
     raw_support = min(recent_low, vwap) if vwap > 0 else recent_low
-    # Keep stop loss safely below entry even if VWAP/swing low is slightly above LTP
     if raw_support >= entry:
         raw_support = entry * 0.995
     stop_loss = round(raw_support * 0.9975, 2)
@@ -230,6 +229,14 @@ def compute_levels(session_df: pd.DataFrame, ltp: float, vwap: float, rr_ratio: 
     return entry, stop_loss, target
 
 
+def format_pnl_at_buy(ltp: float, buy_price: float | None) -> str:
+    if buy_price is None or np.isnan(ltp) or np.isnan(buy_price) or buy_price <= 0:
+        return "—"
+    pnl_rs = ltp - buy_price
+    pnl_pct = (pnl_rs / buy_price) * 100.0
+    return f"{pnl_rs:+.2f} ({pnl_pct:+.2f}%)"
+
+
 def analyze_intraday_ticker(
     ticker: str,
     df: pd.DataFrame,
@@ -237,6 +244,7 @@ def analyze_intraday_ticker(
     min_vol_ratio: float,
     min_sentiment: int,
     rr_ratio: float,
+    locked_info: dict | None,
 ) -> dict:
     sym = ticker.replace(".BO", "")
     company = NEWS_NAME_MAP.get(sym, sym)
@@ -247,6 +255,8 @@ def analyze_intraday_ticker(
             "Ticker": ticker,
             "Symbol": sym,
             "LTP": np.nan,
+            "Buy Price": np.nan,
+            "P&L at Buy": "—",
             "Change %": np.nan,
             "Entry": np.nan,
             "Stop Loss": np.nan,
@@ -265,6 +275,8 @@ def analyze_intraday_ticker(
             "Ticker": ticker,
             "Symbol": sym,
             "LTP": np.nan,
+            "Buy Price": np.nan,
+            "P&L at Buy": "—",
             "Change %": np.nan,
             "Entry": np.nan,
             "Stop Loss": np.nan,
@@ -326,10 +338,20 @@ def analyze_intraday_ticker(
     else:
         signal = "HOLD"
 
+    suggested_buy = None
+    if locked_info and locked_info.get("entry") is not None:
+        suggested_buy = float(locked_info["entry"])
+    elif signal == "BUY":
+        suggested_buy = entry
+
+    pnl_str = format_pnl_at_buy(round(ltp, 2), suggested_buy)
+
     return {
         "Ticker": ticker,
         "Symbol": sym,
         "LTP": round(ltp, 2),
+        "Buy Price": round(suggested_buy, 2) if suggested_buy is not None else np.nan,
+        "P&L at Buy": pnl_str,
         "Change %": pct_change,
         "Entry": entry,
         "Stop Loss": stop_loss,
@@ -386,7 +408,15 @@ def main() -> None:
 
     for ticker in BSE_WATCHLIST:
         t_df = extract_ticker_df(raw_df, ticker)
-        res = analyze_intraday_ticker(ticker, t_df, today_str, min_vol_ratio, min_sentiment, rr_ratio)
+        res = analyze_intraday_ticker(
+            ticker,
+            t_df,
+            today_str,
+            min_vol_ratio,
+            min_sentiment,
+            rr_ratio,
+            locked_signals.get(ticker),
+        )
         if lock_buys and res["Signal"] == "BUY" and ticker not in new_locks:
             new_locks[ticker] = {
                 "locked_at": now_ist.strftime("%H:%M:%S"),
@@ -396,6 +426,8 @@ def main() -> None:
                 "vwap": res["VWAP"],
                 "headline": res["Headline"],
             }
+            res["Buy Price"] = res["Entry"]
+            res["P&L at Buy"] = format_pnl_at_buy(res["LTP"], res["Entry"])
         rows.append(res)
 
     if lock_buys and new_locks != locked_signals:
@@ -403,6 +435,7 @@ def main() -> None:
         locked_signals = new_locks
 
     results_df = pd.DataFrame(rows)
+    ltp_by_sym = dict(zip(results_df["Symbol"], results_df["LTP"]))
 
     st.subheader("Active BUY Signals (Entry / Stop Loss / Target)")
     buys_df = results_df[results_df["Signal"] == "BUY"]
@@ -411,8 +444,8 @@ def main() -> None:
     else:
         st.dataframe(
             buys_df[[
-                "Symbol", "LTP", "Entry", "Stop Loss", "Target (Exit)",
-                "Change %", "VWAP", "Vol Ratio", "News Score", "Headline"
+                "Symbol", "LTP", "Buy Price", "P&L at Buy", "Entry", "Stop Loss",
+                "Target (Exit)", "Change %", "VWAP", "Vol Ratio", "News Score", "Headline"
             ]],
             use_container_width=True,
             hide_index=True,
@@ -422,18 +455,23 @@ def main() -> None:
     if not locked_signals:
         st.caption("No BUY signals locked yet today.")
     else:
-        locked_rows = [
-            {
-                "Symbol": k.replace(".BO", ""),
+        locked_rows = []
+        for k, v in locked_signals.items():
+            sym = k.replace(".BO", "")
+            buy_px = v.get("entry")
+            curr_ltp = ltp_by_sym.get(sym, np.nan)
+            pnl_val = format_pnl_at_buy(curr_ltp, float(buy_px)) if buy_px is not None else "—"
+            locked_rows.append({
+                "Symbol": sym,
                 "Locked At (IST)": v.get("locked_at", ""),
-                "Entry": v.get("entry", ""),
+                "Suggested Buy Price": buy_px,
+                "Current LTP": curr_ltp,
+                "P&L at Buy": pnl_val,
                 "Stop Loss": v.get("stop_loss", ""),
                 "Target (Exit)": v.get("target", ""),
                 "VWAP": v.get("vwap", ""),
                 "Headline": v.get("headline", ""),
-            }
-            for k, v in locked_signals.items()
-        ]
+            })
         st.dataframe(pd.DataFrame(locked_rows), use_container_width=True, hide_index=True)
 
     st.subheader("Full BSE Watchlist")
