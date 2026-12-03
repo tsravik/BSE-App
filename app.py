@@ -243,35 +243,33 @@ with st.spinner("Analyzing BSE Sensex, technical indicators & market news..."):
     m1.metric("BSE Sensex", f"{market['sensex_price']:,.0f}", f"{market['change_pct']}%")
     m2.metric("Market Mood", market["mood"])
     st.info(f"**Top Market Headline:** {market['top_news']}")
-
-    candidates = []
-    progress_bar = st.progress(0)
-    for idx, ticker in enumerate(BSE_WATCHLIST):
-        progress_bar.progress((idx + 1) / len(BSE_WATCHLIST))
-        df = fetch_intraday_candles(ticker)
-        tech = analyze_stock_technicals(df)
-
-        if tech["signal"] == "NEUTRAL":
-            continue
-
-        company_name = ticker.replace(".BO", "")
-        news = fetch_sanitized_news(f"{company_name} share price BSE India")
-
-        if "BUY" in tech["signal"] and news["news_score"] <= -2:
-            continue
-        if "SELL" in tech["signal"] and news["news_score"] >= 2:
-            continue
-
-        alignment_bonus = 0.0
-        if "BUY" in tech["signal"] and market["mood"] == "BULLISH":
-            alignment_bonus += 1.0
-        elif "SELL" in tech["signal"] and market["mood"] == "BEARISH":
-            alignment_bonus += 1.0
-
-        final_priority = round(tech["tech_score"] + alignment_bonus + abs(news["news_score"]) * 0.4, 2)
         candidates.append({
             "ticker": company_name,
             "signal": tech["signal"],
             "price": tech["price"],
             "vwap": tech["vwap"],
             "rsi": tech["rsi"],
+            "macd": tech["macd_status"],
+            "vol_ratio": tech["vol_ratio"],
+            "news_score": news["news_score"],
+            "top_headline": news["top_headline"],
+            "priority_score": final_priority
+        })
+    progress_bar.empty()
+
+    top_3 = sorted(candidates, key=lambda x: x["priority_score"], reverse=True)[:3]
+
+    st.subheader("🎯 Top 3 Priority Watchlist")
+    if not top_3:
+        st.warning("No high-conviction technical + news setups found right now. Tap Scan Now in 10 minutes.")
+    else:
+        for rank, stock in enumerate(top_3, start=1):
+            display_stock_card(rank, stock)
+
+st.caption("Disclaimer: Delayed Yahoo Finance data for educational research only, not financial advice.")
+
+if auto_refresh:
+    time.sleep(600)
+    st.rerun()
+
+    
