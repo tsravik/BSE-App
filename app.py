@@ -14,7 +14,6 @@ st.set_page_config(page_title="BSE Intraday Buy Top 10", page_icon="📈", layou
 
 IST = pytz.timezone("Asia/Kolkata")
 
-# Deduplicated BSE Watchlist (including post-demerger Tata Motors tickers TMCV.BO & TMPV.BO)
 BSE_WATCHLIST = list(dict.fromkeys([
     "RELIANCE.BO", "TCS.BO", "HDFCBANK.BO", "ICICIBANK.BO", "BHARTIARTL.BO",
     "SBIN.BO", "INFY.BO", "LICI.BO", "ITC.BO", "HINDUNILVR.BO",
@@ -25,7 +24,6 @@ BSE_WATCHLIST = list(dict.fromkeys([
     "NESTLEIND.BO", "TATASTEEL.BO"
 ]))
 
-# Optional friendly names for cleaner Google News search queries
 NEWS_NAME_MAP = {
     "TMCV": "Tata Motors Commercial Vehicles",
     "TMPV": "Tata Motors Passenger Vehicles",
@@ -52,8 +50,8 @@ def sanitize_text(text: str) -> str:
 
 @st.cache_data(ttl=120, show_spinner=False)
 def fetch_news(query: str) -> dict:
-    url = f"https://google.com{urllib.parse.quote_plus(query)}&hl=en-IN&gl=IN&ceid=IN:en"
-    headers = {"User-Agent": "Mozilla/5.0"}
+    encoded_query = urllib.parse.quote_plus(query)
+    url = f"https://google.com{encoded_query}&hl=en-IN&gl=IN&ceid=IN:en"
     headers = {"User-Agent": "Mozilla/5.0"}
     try:
         resp = requests.get(url, headers=headers, timeout=8)
@@ -110,7 +108,6 @@ def extract_ticker_df(raw_df: pd.DataFrame, ticker: str) -> pd.DataFrame:
         if df.empty:
             return df
 
-        # Ensure index is converted to IST so intraday resets align with Indian market hours
         if df.index.tz is None:
             df.index = df.index.tz_localize("UTC")
         df.index = df.index.tz_convert(IST)
@@ -132,7 +129,7 @@ def get_market_mood(raw_df: pd.DataFrame) -> dict:
 
     today_df = df[df.index.date == df.index[-1].date()]
     day_open = float(today_df["Open"].iloc[0]) if not today_df.empty else float(close.iloc[-20])
-    pct = ((price - day_open) / day_open) * 100
+    pct = ((price - day_open) / day_open) * 100 if day_open > 0 else 0.0
 
     if float(ema9.iloc[-1]) > float(ema21.iloc[-1]) and pct > 0.15 and news["score"] >= 0:
         mood = "BULLISH"
@@ -158,7 +155,6 @@ def analyze_stock_buy_only(ticker: str, raw_df: pd.DataFrame, market_mood: str):
     ema9 = close.ewm(span=9, adjust=False).mean()
     ema21 = close.ewm(span=21, adjust=False).mean()
 
-    # Intraday IST-aligned VWAP
     tp_vol = ((high + low + close) / 3.0) * vol
     cum_vol = vol.groupby(df.index.date).cumsum()
     vwap = pd.Series(
@@ -186,7 +182,6 @@ def analyze_stock_buy_only(ticker: str, raw_df: pd.DataFrame, market_mood: str):
     px = float(close.iloc[-1])
     atr = px * 0.005 if (np.isnan(atr) or atr <= 0) else atr
 
-    # Evaluate volume on the most recently completed 5-min candle (iloc[-2])
     avg_vol = float(vol.iloc[-22:-2].mean())
     vol_ratio = float(vol.iloc[-2]) / avg_vol if avg_vol > 0 else 1.0
 
@@ -282,7 +277,6 @@ def render_scanner():
         bar.empty()
 
         top_10 = sorted(results, key=lambda x: x["score"], reverse=True)[:10]
-                top_10 = sorted(results, key=lambda x: x["score"], reverse=True)[:10]
         st.subheader(f"🎯 Top {len(top_10)} Buy Watchlist Setups")
 
         if not top_10:
@@ -290,18 +284,3 @@ def render_scanner():
 
         for rank, s in enumerate(top_10, 1):
             with st.container(border=True):
-                st.markdown(f"### #{rank} {s['ticker']} — 🟢 BUY SETUP (Score: {s['score']})")
-                p1, p2, p3 = st.columns(3)
-                p1.metric("Entry Price", f"₹{s['entry']}")
-                p2.metric("Target Exit", f"₹{s['exit']}")
-                p3.metric("Stop-Loss", f"₹{s['sl']}")
-                st.caption(f"**VWAP:** ₹{s['vwap']} | **RSI:** {s['rsi']} | **MACD:** {s['macd']} | **Vol:** {s['vol']}x")
-                st.markdown("**Why this setup triggered:**")
-                for r in s["reasons"]:
-                    st.markdown(f"- {r}")
-                st.write(f"📰 *{s['headline']}*")
-
-
-render_scanner()
-st.caption("Disclaimer: Delayed Yahoo Finance data & ATR reference levels for educational research only, not financial advice.")
-
