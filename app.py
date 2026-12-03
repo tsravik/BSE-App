@@ -2,6 +2,7 @@ import datetime
 import html
 import json
 import os
+from pathlib import Path
 import re
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -13,10 +14,10 @@ import requests
 import streamlit as st
 import yfinance as yf
 
-st.set_page_config(page_title="BSE Intraday Buy Tracker", page_icon="📈", layout="centered")
+st.set_page_config(page_title="BSE Intraday Buy Tracker", page_icon="📈", layout="wide")
 
 IST = pytz.timezone("Asia/Kolkata")
-STATE_FILE = "daily_signals.json"
+STATE_FILE = Path(__file__).resolve().parent / "daily_signals.json"
 
 BSE_WATCHLIST = list(dict.fromkeys([
     "RELIANCE.BO", "TCS.BO", "HDFCBANK.BO", "ICICIBANK.BO", "BHARTIARTL.BO",
@@ -48,8 +49,19 @@ NEG = {
 }
 
 
+def get_now_ist() -> datetime.datetime:
+    return datetime.datetime.now(IST)
+
+
 def get_today_ist() -> str:
-    return datetime.datetime.now(IST).strftime("%Y-%m-%d")
+    return get_now_ist().strftime("%Y-%m-%d")
+
+
+def is_bse_open(now_ist: datetime.datetime) -> bool:
+    if now_ist.weekday() >= 5:
+        return False
+    t = now_ist.time()
+    return datetime.time(9, 15) <= t <= datetime.time(15, 30)
 
 
 def save_daily_signals(today_str: str, signals: dict) -> None:
@@ -63,14 +75,12 @@ def save_daily_signals(today_str: str, signals: dict) -> None:
 
 
 def load_daily_signals(today_str: str) -> dict:
-    # 1. Check session_state first; reset if date changed
     if "daily_tracker" in st.session_state:
         if st.session_state["daily_tracker"].get("date") == today_str:
-            return st.session_state["daily_tracker"]["signals"]
+            return st.session_state["daily_tracker"].get("signals", {})
         st.session_state["daily_tracker"] = {"date": today_str, "signals": {}}
 
-    # 2. Check disk backup so browser reloads keep today's locked picks
-    if os.path.exists(STATE_FILE):
+    if STATE_FILE.exists():
         try:
             with open(STATE_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -80,7 +90,6 @@ def load_daily_signals(today_str: str) -> dict:
         except Exception:
             pass
 
-    # 3. Fresh day reset
     fresh = {"date": today_str, "signals": {}}
     st.session_state["daily_tracker"] = fresh
     save_daily_signals(today_str, {})
@@ -88,8 +97,9 @@ def load_daily_signals(today_str: str) -> dict:
 
 
 def sanitize_text(text: str) -> str:
-    clean = re.sub(r" - [^-]+$", "", html.unescape(text))
-    clean = re.sub(r"[^a-zA-Z0-9\s\.\-%]", " ", re.sub(r"http\S+", "", clean))
+    clean = re.sub(r"\s+-\s+[^-]+$", "", html.unescape(text))
+    clean = re.sub(r"http\S+", "", clean)
+    clean = re.sub(r"[^a-zA-Z0-9\s\.\-%&]", " ", clean)
     return re.sub(r"\s+", " ", clean).strip()
 
 
@@ -97,18 +107,19 @@ def sanitize_text(text: str) -> str:
 def fetch_news(query: str, ticker: str = "") -> dict:
     raw_titles = []
 
-    # Primary: Yahoo Finance built-in news
     if ticker:
         try:
-            for item in (yf.Ticker(ticker).news or [])[:8]:
-                t = item.get("title") or item.get("content", {}).get("title", "")
-                if t:
-                    raw_titles.append(t)
+            news_items = yf.Ticker(ticker).news or []
+            for item in news_items[:8]:
+                if isinstance(item, dict):
+                    content = item.get("content") if isinstance(item.get("content"), dict) else {}
+                    t = item.get("title") or content.get("title") or ""
+                    if t:
+                        raw_titles.append(t)
         except Exception:
             pass
 
-    # Fallback: Bing News RSS
-    if not raw_titles:
+    if not raw_titles and query:
         try:
             q = urllib.parse.quote_plus(query)
             url = f"https://www.bing.com/news/search?q={q}&format=rss"
@@ -146,7 +157,7 @@ def fetch_news(query: str, ticker: str = "") -> dict:
 @st.cache_data(ttl=60, show_spinner=False)
 def fetch_all_candles(tickers: tuple[str, ...]) -> pd.DataFrame:
     try:
-        return yf.download(
+        df = yf.download(
             list(tickers),
             period="5d",
             interval="5m",
@@ -154,27 +165,243 @@ def fetch_all_candles(tickers: tuple[str, ...]) -> pd.DataFrame:
             progress=False,
             threads=True,
         )
+        return df if isinstance(df, pd.DataFrame) else pd.DataFrame()
     except Exception:
         return pd.DataFrame()
+
+
+def _normalize_ist_index(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty or not isinstance(df.index, pd.DatetimeIndex):
+        return df
+    out = df.copy()
+    if out.index.tz is None:
+        out.index = out.index.tz_localize("UTC").tz_convert(IST)
+    else:
+        out.index = out.index.tz_convert(IST)
+    return out.sort_index()
 
 
 def extract_ticker_df(raw_df: pd.DataFrame, ticker: str) -> pd.DataFrame:
     if raw_df is None or raw_df.empty:
         return pd.DataFrame()
     try:
+        candidates = [ticker, ticker.replace("&", "%26")]
+        df = pd.DataFrame()
+
         if isinstance(raw_df.columns, pd.MultiIndex):
-            if ticker in raw_df.columns.get_level_values(0):
-                df = raw_df[ticker].copy()
-            elif ticker in raw_df.columns.get_level_values(-1):
-                df = raw_df.xs(ticker, axis=1, level=-1).copy()
-            else:
-                return pd.DataFrame()
+            lvl0 = raw_df.columns.get_level_values(0)
+            lvl1 = raw_df.columns.get_level_values(-1)
+            for cand in candidates:
+                if cand in lvl0:
+                    df = raw_df[cand].copy()
+                    break
+                if cand in lvl1:
+                    df = raw_df.xs(cand, axis=1, level=-1).copy()
+                    break
         else:
             df = raw_df.copy()
+
+        if df.empty:
+            return pd.DataFrame()
+
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
 
         df = df.dropna(how="all")
         if df.empty:
             return pd.DataFrame()
-        return df
+
+        return _normalize_ist_index(df)
     except Exception:
         return pd.DataFrame()
+
+
+def analyze_intraday_ticker(
+    ticker: str,
+    df: pd.DataFrame,
+    today_str: str,
+    min_vol_ratio: float,
+    min_sentiment: int,
+) -> dict:
+    sym = ticker.replace(".BO", "")
+    company = NEWS_NAME_MAP.get(sym, sym)
+
+    required = {"Open", "High", "Low", "Close"}
+    if df.empty or not required.issubset(set(df.columns)):
+        return {
+            "Ticker": ticker,
+            "Symbol": sym,
+            "LTP": np.nan,
+            "Change %": np.nan,
+            "VWAP": np.nan,
+            "EMA9/21": "N/A",
+            "Vol Ratio": np.nan,
+            "News Score": 0,
+            "Signal": "NO DATA",
+            "Headline": "No candle data returned",
+        }
+
+    work = df.dropna(subset=["Open", "High", "Low", "Close"]).copy()
+    if work.empty:
+        return {
+            "Ticker": ticker,
+            "Symbol": sym,
+            "LTP": np.nan,
+            "Change %": np.nan,
+            "VWAP": np.nan,
+            "EMA9/21": "N/A",
+            "Vol Ratio": np.nan,
+            "News Score": 0,
+            "Signal": "NO DATA",
+            "Headline": "Incomplete OHLC bars",
+        }
+
+    today_mask = work.index.strftime("%Y-%m-%d") == today_str
+    session_df = work.loc[today_mask].copy()
+    if session_df.empty:
+        last_date = work.index[-1].strftime("%Y-%m-%d")
+        session_df = work.loc[work.index.strftime("%Y-%m-%d") == last_date].copy()
+
+    market_only = session_df.between_time("09:15", "15:30")
+    if not market_only.empty:
+        session_df = market_only
+
+    has_vol = "Volume" in session_df.columns and session_df["Volume"].fillna(0).sum() > 0
+    if has_vol:
+        vol = session_df["Volume"].fillna(0).astype(float)
+        tp = (session_df["High"] + session_df["Low"] + session_df["Close"]) / 3.0
+        cum_vol = vol.replace(0, np.nan).cumsum()
+        vwap_series = (tp * vol).cumsum() / cum_vol
+        vwap = float(vwap_series.iloc[-1]) if pd.notna(vwap_series.iloc[-1]) else float(session_df["Close"].iloc[-1])
+        avg_vol = float(vol.iloc[:-1].tail(20).mean()) if len(vol) > 1 else float(vol.iloc[-1])
+        last_vol = float(vol.iloc[-1])
+        vol_ratio = round(last_vol / avg_vol, 2) if avg_vol > 0 else 1.0
+    else:
+        vwap = float(((session_df["High"] + session_df["Low"] + session_df["Close"]) / 3.0).mean())
+        vol_ratio = np.nan
+
+    close_series = session_df["Close"].astype(float)
+    ema9 = close_series.ewm(span=9, adjust=False).mean().iloc[-1]
+    ema21 = close_series.ewm(span=21, adjust=False).mean().iloc[-1]
+    ltp = float(close_series.iloc[-1])
+
+    session_open = float(session_df["Open"].iloc[0])
+    pct_change = round(((ltp - session_open) / session_open) * 100.0, 2) if session_open > 0 else 0.0
+
+    news = fetch_news(f"{company} stock BSE share", ticker=ticker)
+    news_score = int(news["score"])
+
+    above_vwap = ltp > vwap
+    ema_bullish = ema9 > ema21
+    vol_ok = True if np.isnan(vol_ratio) else (vol_ratio >= min_vol_ratio)
+    news_ok = news_score >= min_sentiment
+
+    if above_vwap and ema_bullish and vol_ok and news_ok:
+        signal = "BUY"
+    elif above_vwap and ema_bullish:
+        signal = "WATCH"
+    else:
+        signal = "HOLD"
+
+    return {
+        "Ticker": ticker,
+        "Symbol": sym,
+        "LTP": round(ltp, 2),
+        "Change %": pct_change,
+        "VWAP": round(vwap, 2),
+        "EMA9/21": "Bullish" if ema_bullish else "Bearish",
+        "Vol Ratio": vol_ratio,
+        "News Score": news_score,
+        "Signal": signal,
+        "Headline": news["headline"],
+    }
+
+
+def main() -> None:
+    now_ist = get_now_ist()
+    today_str = get_today_ist()
+    locked_signals = load_daily_signals(today_str)
+
+    st.title("📈 BSE Intraday Buy Tracker")
+    st.caption(f"IST Time: {now_ist.strftime('%Y-%m-%d %H:%M:%S')} | Session: {'OPEN' if is_bse_open(now_ist) else 'CLOSED / OFF-HOURS'}")
+
+    with st.sidebar:
+        st.header("Signal Filters")
+        min_vol_ratio = st.slider("Min Volume Ratio vs 20-bar Avg", 0.5, 3.0, 1.1, 0.1)
+        min_sentiment = st.slider("Min News Score", -3, 5, 0, 1)
+        lock_buys = st.checkbox("Lock BUY signals for today", value=True)
+        col_a, col_b = st.columns(2)
+        if col_a.button("Refresh Data", use_container_width=True):
+            st.cache_data.clear()
+            st.rerun()
+        if col_b.button("Reset Today's Lock", use_container_width=True):
+            save_daily_signals(today_str, {})
+            st.rerun()
+
+    with st.spinner("Fetching 5m BSE candles and news..."):
+        raw_df = fetch_all_candles(ALL_TICKERS)
+
+    sensex_df = extract_ticker_df(raw_df, "^BSESN")
+    if not sensex_df.empty and "Close" in sensex_df.columns:
+        s_close = sensex_df["Close"].dropna()
+        s_open = sensex_df["Open"].dropna()
+        if not s_close.empty and not s_open.empty:
+            s_ltp = float(s_close.iloc[-1])
+            s_diff = s_ltp - float(s_open.iloc[0])
+            s_pct = (s_diff / float(s_open.iloc[0])) * 100.0
+            st.metric("SENSEX (^BSESN)", f"{s_ltp:,.2f}", f"{s_diff:+,.2f} ({s_pct:+.2f}%)")
+
+    rows = []
+    new_locks = dict(locked_signals)
+
+    for ticker in BSE_WATCHLIST:
+        t_df = extract_ticker_df(raw_df, ticker)
+        res = analyze_intraday_ticker(ticker, t_df, today_str, min_vol_ratio, min_sentiment)
+        if lock_buys and res["Signal"] == "BUY" and ticker not in new_locks:
+            new_locks[ticker] = {
+                "locked_at": now_ist.strftime("%H:%M:%S"),
+                "ltp": res["LTP"],
+                "vwap": res["VWAP"],
+                "headline": res["Headline"],
+            }
+        rows.append(res)
+
+    if lock_buys and new_locks != locked_signals:
+        save_daily_signals(today_str, new_locks)
+        locked_signals = new_locks
+
+    results_df = pd.DataFrame(rows)
+
+    st.subheader("Active BUY Signals")
+    buys_df = results_df[results_df["Signal"] == "BUY"]
+    if buys_df.empty:
+        st.info("No stocks currently meet all BUY criteria (Price > VWAP, EMA9 > EMA21, Volume & News thresholds).")
+    else:
+        st.dataframe(
+            buys_df[["Symbol", "LTP", "Change %", "VWAP", "EMA9/21", "Vol Ratio", "News Score", "Headline"]],
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    st.subheader(f"Locked BUY Picks ({today_str})")
+    if not locked_signals:
+        st.caption("No BUY signals locked yet today.")
+    else:
+        locked_rows = [
+            {
+                "Symbol": k.replace(".BO", ""),
+                "Locked At (IST)": v.get("locked_at", ""),
+                "Entry / Lock LTP": v.get("ltp", ""),
+                "VWAP": v.get("vwap", ""),
+                "Headline": v.get("headline", ""),
+            }
+            for k, v in locked_signals.items()
+        ]
+        st.dataframe(pd.DataFrame(locked_rows), use_container_width=True, hide_index=True)
+
+    st.subheader("Full BSE Watchlist")
+    st.dataframe(results_df, use_container_width=True, hide_index=True)
+
+
+if __name__ == "__main__":
+    main()
