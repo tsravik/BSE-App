@@ -282,3 +282,26 @@ def render_scanner():
         bar.empty()
 
         top_10 = sorted(results, key=lambda x: x["score"], reverse=True)[:10]
+                top_10 = sorted(results, key=lambda x: x["score"], reverse=True)[:10]
+        st.subheader(f"🎯 Top {len(top_10)} Buy Watchlist Setups")
+
+        if not top_10:
+            st.warning("No strong bullish setups found right now. Tap Scan Now in 10 minutes.")
+
+        for rank, s in enumerate(top_10, 1):
+            with st.container(border=True):
+                st.markdown(f"### #{rank} {s['ticker']} — 🟢 BUY SETUP (Score: {s['score']})")
+                p1, p2, p3 = st.columns(3)
+                p1.metric("Entry Price", f"₹{s['entry']}")
+                p2.metric("Target Exit", f"₹{s['exit']}")
+                p3.metric("Stop-Loss", f"₹{s['sl']}")
+                st.caption(f"**VWAP:** ₹{s['vwap']} | **RSI:** {s['rsi']} | **MACD:** {s['macd']} | **Vol:** {s['vol']}x")
+                st.markdown("**Why this setup triggered:**")
+                for r in s["reasons"]:
+                    st.markdown(f"- {r}")
+                st.write(f"📰 *{s['headline']}*")
+
+
+render_scanner()
+st.caption("Disclaimer: Delayed Yahoo Finance data & ATR reference levels for educational research only, not financial advice.")
+
