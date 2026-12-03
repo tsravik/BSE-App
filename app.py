@@ -1,9 +1,21 @@
-import re, html, urllib.parse, datetime, pytz, requests
-import pandas as pd, numpy as np, yfinance as yf, streamlit as st
+import os
+import json
+import re
+import html
+import urllib.parse
+import datetime
+import pytz
+import requests
+import pandas as pd
+import numpy as np
+import yfinance as yf
+import streamlit as st
 import xml.etree.ElementTree as ET
 
-st.set_page_config(page_title="BSE Intraday Buy Top 10", page_icon="📈", layout="centered")
+st.set_page_config(page_title="BSE Intraday Buy Tracker", page_icon="📈", layout="centered")
+
 IST = pytz.timezone("Asia/Kolkata")
+STATE_FILE = "daily_signals.json"
 
 BSE_WATCHLIST = list(dict.fromkeys([
     "RELIANCE.BO", "TCS.BO", "HDFCBANK.BO", "ICICIBANK.BO", "BHARTIARTL.BO",
@@ -21,45 +33,128 @@ NEWS_NAME_MAP = {
     "M&M": "Mahindra & Mahindra",
 }
 
-POS = {"surge", "gain", "profit", "beat", "growth", "win", "order", "upgrade", "bullish", "rally", "dividend", "approval", "rise", "high", "strong", "buy", "boost", "record"}
-NEG = {"drop", "loss", "fall", "miss", "downgrade", "bearish", "probe", "fine", "penalty", "lawsuit", "delay", "slump", "cut", "debt", "fraud", "resign", "weak", "sell", "crash", "warning"}
+POS = {
+    "surge", "gain", "profit", "beat", "growth", "win", "order", "upgrade",
+    "bullish", "rally", "dividend", "approval", "rise", "high", "strong",
+    "buy", "boost", "record"
+}
+NEG = {
+    "drop", "loss", "fall", "miss", "downgrade", "bearish", "probe", "fine",
+    "penalty", "lawsuit", "delay", "slump", "cut", "debt", "fraud", "resign",
+    "weak", "sell", "crash", "warning"
+}
+
+
+def get_today_ist() -> str:
+    return datetime.datetime.now(IST).strftime("%Y-%m-%d")
+
+
+def load_daily_signals(today_str: str) -> dict:
+    # 1. Check session_state first; reset if date changed
+    if "daily_tracker" in st.session_state:
+        if st.session_state["daily_tracker"].get("date") == today_str:
+            return st.session_state["daily_tracker"]["signals"]
+        else:
+            st.session_state["daily_tracker"] = {"date": today_str, "signals": {}}
+
+    # 2. Check disk backup so browser reloads keep today's locked picks
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if data.get("date") == today_str:
+                st.session_state["daily_tracker"] = data
+                return data.get("signals", {})
+        except Exception:
+            pass
+
+    # 3. Fresh day reset
+    fresh = {"date": today_str, "signals": {}}
+    st.session_state["daily_tracker"] = fresh
+    save_daily_signals(today_str, {})
+    return {}
+
+
+def save_daily_signals(today_str: str, signals: dict) -> None:
+    payload = {"date": today_str, "signals": signals}
+    st.session_state["daily_tracker"] = payload
+    try:
+        with open(STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+    except Exception:
+        pass
+
 
 def sanitize_text(text: str) -> str:
     clean = re.sub(r" - [^-]+$", "", html.unescape(text))
     clean = re.sub(r"[^a-zA-Z0-9\s\.\-%]", " ", re.sub(r"http\S+", "", clean))
     return re.sub(r"\s+", " ", clean).strip()
 
-@st.cache_data(ttl=120, show_spinner=False)
-def fetch_news(query: str) -> dict:
-    q = urllib.parse.quote_plus(query)
-    url = f"https://google.com{q}&hl=en-IN&gl=IN&ceid=IN:en"
-    try:
-        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
-        resp.raise_for_status()
-        root = ET.fromstring(resp.content)
-        seen, headlines, score = set(), [], 0
-        for item in root.findall(".//item")[:8]:
-            title = item.find("title")
-            if title is None or not title.text:
-                continue
-            clean = sanitize_text(title.text)
-            low = clean.lower()
-            if low in seen or len(clean) < 10:
-                continue
-            seen.add(low)
-            headlines.append(clean)
-            words = set(re.findall(r"[a-z]+", low))
-            score += len(words & POS) - len(words & NEG)
-        return {"score": score, "headline": headlines[0] if headlines else "No recent headlines"}
-    except Exception:
-        return {"score": 0, "headline": "News feed unavailable"}
+
+@st.cache_data(ttl=180, show_spinner=False)
+def fetch_news(query: str, ticker: str = "") -> dict:
+    raw_titles = []
+
+    # Primary: Yahoo Finance built-in news (cloud-IP safe)
+    if ticker:
+        try:
+            for item in (yf.Ticker(ticker).news or [])[:8]:
+                t = item.get("title") or item.get("content", {}).get("title", "")
+                if t:
+                    raw_titles.append(t)
+        except Exception:
+            pass
+
+    # Fallback: Bing News RSS
+    if not raw_titles:
+        try:
+            q = urllib.parse.quote_plus(query)
+            url = f"https://bing.com{q}&format=rss"
+            resp = requests.get(
+                url,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+                timeout=8
+            )
+            resp.raise_for_status()
+            root = ET.fromstring(resp.content)
+            for item in root.findall(".//item")[:8]:
+                t = item.find("title")
+                if t is not None and t.text:
+                    raw_titles.append(t.text)
+        except Exception:
+            pass
+
+    seen, headlines, score = set(), [], 0
+    for title_text in raw_titles:
+        clean = sanitize_text(title_text)
+        low = clean.lower()
+        if low in seen or len(clean) < 10:
+            continue
+        seen.add(low)
+        headlines.append(clean)
+        words = set(re.findall(r"[a-z]+", low))
+        score += len(words & POS) - len(words & NEG)
+
+    return {
+        "score": score,
+        "headline": headlines[0] if headlines else "No recent headlines"
+    }
+
 
 @st.cache_data(ttl=60, show_spinner=False)
 def fetch_all_candles(tickers: tuple[str, ...]) -> pd.DataFrame:
     try:
-        return yf.download(list(tickers), period="5d", interval="5m", group_by="ticker", progress=False, threads=True)
+        return yf.download(
+            list(tickers),
+            period="5d",
+            interval="5m",
+            group_by="ticker",
+            progress=False,
+            threads=True
+        )
     except Exception:
         return pd.DataFrame()
+
 
 def extract_ticker_df(raw_df: pd.DataFrame, ticker: str) -> pd.DataFrame:
     if raw_df.empty:
@@ -71,9 +166,11 @@ def extract_ticker_df(raw_df: pd.DataFrame, ticker: str) -> pd.DataFrame:
             df = raw_df[ticker].copy()
         else:
             df = raw_df.copy()
+
         df = df.dropna(subset=["Open", "High", "Low", "Close"])
         if df.empty:
             return df
+
         if df.index.tz is None:
             df.index = df.index.tz_localize("UTC")
         df.index = df.index.tz_convert(IST)
@@ -81,129 +178,109 @@ def extract_ticker_df(raw_df: pd.DataFrame, ticker: str) -> pd.DataFrame:
     except Exception:
         return pd.DataFrame()
 
+
 def get_market_mood(raw_df: pd.DataFrame) -> dict:
     df = extract_ticker_df(raw_df, "^BSESN")
-    news = fetch_news("BSE Sensex Indian stock market today")
+    news = fetch_news("BSE Sensex Indian stock market today", "^BSESN")
     if len(df) < 25:
         return {"mood": "NEUTRAL", "price": 0.0, "pct": 0.0, "headline": news["headline"]}
+
     close = df["Close"]
-    ema9, ema21 = close.ewm(span=9, adjust=False).mean(), close.ewm(span=21, adjust=False).mean()
+    ema9 = close.ewm(span=9, adjust=False).mean()
+    ema21 = close.ewm(span=21, adjust=False).mean()
     price = float(close.iloc[-1])
+
     today_df = df[df.index.date == df.index[-1].date()]
     day_open = float(today_df["Open"].iloc[0]) if not today_df.empty else float(close.iloc[-20])
     pct = ((price - day_open) / day_open) * 100 if day_open > 0 else 0.0
+
     if float(ema9.iloc[-1]) > float(ema21.iloc[-1]) and pct > 0.15 and news["score"] >= 0:
         mood = "BULLISH"
     elif float(ema9.iloc[-1]) < float(ema21.iloc[-1]) and pct < -0.15 and news["score"] <= 0:
         mood = "BEARISH"
     else:
         mood = "MIXED / SIDEWAYS"
-    return {"mood": mood, "price": round(price, 2), "pct": round(pct, 2), "headline": news["headline"]}
+
+    return {
+        "mood": mood,
+        "price": round(price, 2),
+        "pct": round(pct, 2),
+        "headline": news["headline"]
+    }
+
 
 def analyze_stock_buy_only(ticker: str, raw_df: pd.DataFrame, market_mood: str):
     df = extract_ticker_df(raw_df, ticker)
-    if len(df) < 35:
+    if len(df) < 40:
         return None
-    high, low, close, vol = df["High"], df["Low"], df["Close"], df["Volume"]
-    ema9, ema21 = close.ewm(span=9, adjust=False).mean(), close.ewm(span=21, adjust=False).mean()
+
+    open_p, high, low, close, vol = df["Open"], df["High"], df["Low"], df["Close"], df["Volume"]
+
+    # 1. Core Trend & Institutional Value (VWAP + EMAs)
+    ema9 = close.ewm(span=9, adjust=False).mean()
+    ema21 = close.ewm(span=21, adjust=False).mean()
     tp_vol = ((high + low + close) / 3.0) * vol
     cum_vol = vol.groupby(df.index.date).cumsum()
-    vwap = pd.Series(np.where(cum_vol > 0, tp_vol.groupby(df.index.date).cumsum() / cum_vol, close), index=df.index)
+    vwap = pd.Series(
+        np.where(cum_vol > 0, tp_vol.groupby(df.index.date).cumsum() / cum_vol, close),
+        index=df.index
+    )
+
+    # 2. Momentum & Acceleration (RSI slope + MACD histogram expansion)
     delta = close.diff()
     rs = delta.clip(lower=0).rolling(14).mean() / (-delta.clip(upper=0)).rolling(14).mean().replace(0, np.nan)
-    rsi = float((100 - (100 / (1 + rs))).iloc[-1])
-    rsi = 50.0 if np.isnan(rsi) else rsi
+    rsi_series = 100 - (100 / (1 + rs))
+    rsi_now = float(rsi_series.iloc[-1]) if not np.isnan(rsi_series.iloc[-1]) else 50.0
+    rsi_prev = float(rsi_series.iloc[-2]) if not np.isnan(rsi_series.iloc[-2]) else 50.0
+
     macd = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
     sig = macd.ewm(span=9, adjust=False).mean()
+    hist_now = float(macd.iloc[-1] - sig.iloc[-1])
+    hist_prev = float(macd.iloc[-2] - sig.iloc[-2])
+
+    # 3. Volatility & ATR
     prev_close = close.shift(1)
     tr = pd.concat([high - low, (high - prev_close).abs(), (low - prev_close).abs()], axis=1).max(axis=1)
     atr = float(tr.rolling(14).mean().iloc[-1])
     px = float(close.iloc[-1])
-    atr = px * 0.005 if (np.isnan(atr) or atr <= 0) else atr
+    if np.isnan(atr) or atr <= 0:
+        atr = px * 0.005
+
+    # 4. Completed Candle Price Action & Directional Volume (iloc[-2])
+    c_open = float(open_p.iloc[-2])
+    c_high = float(high.iloc[-2])
+    c_low = float(low.iloc[-2])
+    c_close = float(close.iloc[-2])
+    c_range = c_high - c_low
+
+    is_green_candle = c_close > c_open
+    close_near_high = ((c_close - c_low) / c_range >= 0.65) if c_range > 0 else False
+
     avg_vol = float(vol.iloc[-22:-2].mean())
     vol_ratio = float(vol.iloc[-2]) / avg_vol if avg_vol > 0 else 1.0
+
+    # 5. Institutional Guardrails (Prevent Buying Exhausted Tops)
     vw = float(vwap.iloc[-1])
     e9, e21 = float(ema9.iloc[-1]), float(ema21.iloc[-1])
-    m_bull = float(macd.iloc[-1]) > float(sig.iloc[-1])
+    vwap_dist_pct = ((px - vw) / vw) * 100 if vw > 0 else 0.0
 
-    bull, reasons = 0.0, []
-    if px > vw:
-        bull += 2.0
-        reasons.append(f"Trading above intraday VWAP (₹{vw:.2f}), showing strong buyer support.")
-    if e9 > e21:
-        bull += 2.0
-        reasons.append("Bullish EMA trend (9-EMA is above 21-EMA) confirming upward direction.")
-    if m_bull:
-        bull += 1.5
-        reasons.append("MACD line crossed above the signal line, signaling fresh upward momentum.")
-    if 52 <= rsi <= 72:
-        bull += 1.5
-        reasons.append(f"RSI is at {rsi:.1f}, sitting in a healthy bullish zone without being overbought.")
-    if vol_ratio >= 1.2:
-        bull += min(vol_ratio, 2.5)
-        reasons.append(f"Last completed candle volume surged {vol_ratio:.1f}x above average, confirming buyer interest.")
-    if bull < 5.0:
+    recent_low = float(low.iloc[-6:-1].min())
+    prior_low = float(low.iloc[-12:-6].min())
+    higher_low = recent_low > prior_low
+
+    if not (is_green_candle and close_near_high):
+        return None
+    if not (0.05 <= vwap_dist_pct <= 1.20):
+        return None
+    if not (e9 > e21 and px >= e9):
+        return None
+    if not (hist_now > 0 and hist_now > hist_prev and rsi_now > rsi_prev):
+        return None
+    if not (55.0 <= rsi_now <= 68.0):
         return None
 
-    symbol = ticker.replace(".BO", "")
-    search_name = NEWS_NAME_MAP.get(symbol, symbol)
-    news = fetch_news(f"{search_name} share price BSE India")
-    if news["score"] <= -2:
-        return None
-    if news["score"] > 0:
-        reasons.append(f"Supported by positive news sentiment (+{news['score']}) from recent headlines.")
-    if market_mood == "BULLISH":
-        reasons.append("Aligned with a broader bullish BSE Sensex intraday trend.")
-
-    bonus = 1.0 if market_mood == "BULLISH" else 0.0
-    return {
-        "ticker": symbol, "entry": round(px, 2), "exit": round(px + (2.0 * atr), 2),
-        "sl": round(px - (1.2 * atr), 2), "vwap": round(vw, 2), "rsi": round(rsi, 1),
-        "macd": "Bullish" if m_bull else "Bearish", "vol": round(vol_ratio, 2),
-        "headline": news["headline"], "reasons": reasons,
-        "score": round(bull + bonus + max(news["score"], 0) * 0.4, 2)
-    }
-
-st.title("📈 BSE Intraday Buy Top 10")
-st.caption("Buy Setups Only • Technical Entry/Exit Levels • Plain-English Buy Reasons")
-c1, c2 = st.columns(2)
-if c1.button("🔄 Scan Now", use_container_width=True, type="primary"):
-    st.cache_data.clear()
-auto_refresh = c2.toggle("Auto-Refresh (10m)", value=False)
-
-@st.fragment(run_every=600 if auto_refresh else None)
-def render_scanner():
-    st.write(f"**Last Checked:** {datetime.datetime.now(IST).strftime('%I:%M:%S %p IST')}")
-    with st.spinner("Batch downloading BSE data & scanning for Top 10 Buy setups..."):
-        raw_data = fetch_all_candles(tuple(["^BSESN"] + BSE_WATCHLIST))
-        market = get_market_mood(raw_data)
-        m1, m2 = st.columns(2)
-        m1.metric("BSE Sensex", f"{market['price']:,.0f}", f"{market['pct']}%")
-        m2.metric("Market Mood", market["mood"])
-        st.info(f"**Top Market Headline:** {market['headline']}")
-        bar = st.progress(0)
-        results = []
-        for idx, t in enumerate(BSE_WATCHLIST):
-            bar.progress((idx + 1) / len(BSE_WATCHLIST))
-            item = analyze_stock_buy_only(t, raw_data, market["mood"])
-            if item:
-                results.append(item)
-        bar.empty()
-        top_10 = sorted(results, key=lambda x: x["score"], reverse=True)[:10]
-        st.subheader(f"🎯 Top {len(top_10)} Buy Watchlist Setups")
-        if not top_10:
-            st.warning("No strong bullish setups found right now. Tap Scan Now in 10 minutes.")
-        for rank, s in enumerate(top_10, 1):
-            with st.container(border=True):
-                st.markdown(f"### #{rank} {s['ticker']} — 🟢 BUY SETUP (Score: {s['score']})")
-                p1, p2, p3 = st.columns(3)
-                p1.metric("Entry Price", f"₹{s['entry']}")
-                p2.metric("Target Exit", f"₹{s['exit']}")
-                p3.metric("Stop-Loss", f"₹{s['sl']}")
-                st.caption(f"**VWAP:** ₹{s['vwap']} | **RSI:** {s['rsi']} | **MACD:** {s['macd']} | **Vol:** {s['vol']}x")
-                st.markdown("**Why this setup triggered:**")
-                for r in s["reasons"]:
-                    st.markdown(f"- {r}")
-                st.write(f"📰 *{s['headline']}*")
-
-render_scanner()
+    # 6. Multi-Factor Scoring
+    bull = 4.0
+    reasons = [
+        f"Controlled pullback zone: trading {vwap_dist_pct:.2f}% above VWAP (₹{vw:.2f}) without being overextended.",
+        "Strong green candle closed in the top 35% of its range, confirming active institutional buying.",
