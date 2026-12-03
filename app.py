@@ -1,4 +1,4 @@
-pimport re
+import re
 import html
 import urllib.parse
 import datetime
